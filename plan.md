@@ -1,6 +1,6 @@
 # Implementation Plan
 
-MacroNews Portfolio Lab · last updated 2026-10-30 (week 7)
+MacroNews Portfolio Lab · last updated 2027-01-01
 
 This document describes how the system in [docs/project_proposal.pdf](docs/project_proposal.pdf)
 is being built: the milestones, their order, the schedule, and where the implementation
@@ -39,7 +39,7 @@ deliberately differs from the proposal.
 | `data_pipeline/` | Downloading, cleaning and storing all data in SQLite | C0, C1, C5 |
 | `optimization/` | Ledoit–Wolf covariance, equilibrium prior, Black–Litterman, QP, baselines | C2 |
 | `simulation/` | Point-in-time replay, features and Ridge views, rebalancing, metrics | C3, C4, C7, C8 |
-| `nlp/` | Topic labelling, lexicon and TF-IDF baselines, FinBERT, scoring, news indices | C6, C7 |
+| `nlp/` | Sentence splitting, stance classifier (TF-IDF, FinBERT), document scoring, weekly news features | C5–C7 |
 | `backend/` | FastAPI: run, list and compare simulations, weekly drill-down | C9 |
 | `frontend/` | React interface for configuring and comparing runs | C9 |
 
@@ -55,14 +55,14 @@ is mounted into the backend container as a volume, so no database server is need
 - SQLite storage: schema, upsert and query helpers.
 - Unit tests, including a randomized no-look-ahead test for document assignment.
 
-### C1: Market data
+### C1: Market data — done
 - Daily adjusted prices from Yahoo Finance for the 11 core assets, XLRE, XLC and SPY,
   2009–2023.
 - DTB3 and selected macro series from FRED; daily risk-free rate.
 - Daily and weekly excess returns.
 - Data validation: missing days, stale prices, outlier returns, coverage report.
 
-### C2: Optimization engine
+### C2: Optimization engine — done
 - Ledoit–Wolf covariance on 252 days, scaled to the 4-week horizon.
 - Equilibrium prior π = δΣw_ref (w_ref: 70% sectors equally weighted, 20% TLT, 10% GLD).
 - Black–Litterman posterior in Woodbury form.
@@ -71,43 +71,118 @@ is mounted into the backend container as a volume, so no database server is need
 - Baselines: equal weight, minimum variance, inverse volatility, Markowitz, BL without views.
 - Tested on synthetic data, independent of C1.
 
-### C3: Technical features and view generator
+### C3: Technical features and view generator — done
 - MOM (12 weeks, skipping the latest), REV (latest week), VOL (20 days), cross-sectionally
   standardized.
 - Ridge view generator for any feature source: purged expanding window (minimum 156
   weeks), view only if |q| > 0.5σ, Ω from out-of-fold residuals; builds P, q, Ω.
 
-### C4: Replay engine and metrics
+### C4: Replay engine and metrics — done
 - Point-in-time data access per decision date.
 - Weekly walk-forward loop: drifted weights, execution at the next close, transaction costs.
 - Metrics: annualized return and volatility, Sharpe, Sortino, maximum drawdown, CVaR 95%,
   turnover. Runs saved with their configuration.
 - **Result: a technical-only simulation running end to end (progress report).**
 
-### C5: Text data
-- FOMC statements, minutes and press conferences scraped from the Federal Reserve website.
-- FNSPID filtered to 2010–2023, title plus first paragraph, sampled by sector.
-- Cleaning, MinHash deduplication, timestamps converted to ET, tickers mapped to GICS
-  sectors.
+### C5–C8: News views from FOMC text — 2-day sprint, 1–2 January
 
-### C6: NLP
-- Topic labels: LLM-assisted pre-labelling, reviewed by hand; written annotation guideline.
-- Baselines: Loughran–McDonald lexicon, TF-IDF with logistic regression, pre-trained FinBERT.
-- Multi-task FinBERT (topic, sentiment, stance) with masked loss; macro-F1 per task.
-- Scoring of the full corpus into `doc_scores`, versioned by model.
+**Question:** do views built from Federal Reserve text improve the portfolio beyond what
+technical views already give? The key comparison is *technical + news* against *technical only*.
 
-### C7: News indices and news views
-- Weekly indices with a 14-day half-life over the last 8 weeks: topic sentiment S^(k),
-  monetary stance H, sector sentiment S^sec, uncertainty U.
-- Rolling 156-week standardization using past values only.
-- News features fed into the C3 view generator; Ω_news scaled by uncertainty.
+```
+FOMC text → sentences → hawkish/dovish and sentiment scores → 3 numbers per document
+→ 3 numbers per week → z-scores → one Ridge per ETF → news views (P, q, Ω)
+→ Black–Litterman, stacked with the technical views → QP → backtest
+```
 
-### C8: Evaluation
-- Ablation: no views, technical only, news only, both; against all baselines and SPY.
-- Placebo: news indices circularly shifted (≥ 52 weeks), 200 runs.
-- Stationary bootstrap for Sharpe differences (block length 8 weeks, 5,000 resamples).
-- Sensitivity: τ, γ, w_max, half-life, weekly vs monthly rebalancing.
-- Stress periods 2020 and 2022; NLP quality vs portfolio outcome.
+**Roles.** Kiên: ideas and decisions, understanding each step, running every command, checking
+the results. Claude: writes the code and tests, one step at a time. A step starts only when
+the check of the previous step has passed.
+
+The commands below are the planned interface; each one exists once its step is coded.
+
+#### Day 1 (Fri 1 Jan): from text to scores
+
+**Step 1. Download the documents** · `data_pipeline/download_fomc.py`
+- FOMC statements and minutes, 2006–2023, from federalreserve.gov: about 290 documents.
+  Starting in 2006 leaves 156 weeks for z-scores plus 156 weeks of Ridge training before 2013.
+- New table `documents`: id, type, meeting date, **release time (ET)**, text.
+- Skip press releases that are not policy decisions (e.g. swap lines, 9 May 2010).
+- Run: `python -m data_pipeline.download_fomc`
+- Check: 8 scheduled meetings per year; minutes carry their release date (about 3 weeks
+  after the meeting), not the meeting date.
+- Understand: why would using the meeting date of the minutes be look-ahead?
+
+**Step 2. Clean and split into sentences** · `nlp/preprocess.py`
+- Remove menus, attendance lists, voting records and very short fragments.
+- Run: `python -m nlp.preprocess --show 5`
+- Check: read 5 documents by hand.
+
+**Step 3. Train the stance classifier** · `nlp/stance.py`
+- Data: 2,480 sentences labelled dovish / hawkish / neutral (Shah et al., 2023), split by year:
+
+  | Period | Sentences | Use |
+  |---|---|---|
+  | up to 2012 | 1,464 | train |
+  | 2013–2017 | 372 | choose the model |
+  | from 2018 | 644 | test once |
+
+- Models: TF-IDF + logistic regression first, then fine-tuned FinBERT. Metric: macro-F1.
+- Run: `python -m nlp.stance --model tfidf`, then `--model finbert`
+- Check: both beat always predicting "neutral". Keep FinBERT only if it beats TF-IDF on 2013–2017.
+- **Fallback:** if FinBERT is not trained by the end of day 1, continue with TF-IDF. Later
+  steps do not change.
+- Understand: why split by year instead of at random?
+
+#### Day 2 (Sat 2 Jan): from scores to portfolio
+
+**Step 4. Score every document** · `nlp/score.py`
+
+| Score | Definition | Meaning |
+|---|---|---|
+| STANCE | (hawkish − dovish sentences) / all sentences, in [−1, 1] | Is the Fed leaning towards tightening? |
+| ΔSTANCE | STANCE − STANCE of the previous document of the same type | Has the Fed changed its tone? |
+| SENT | mean over sentences of P(positive) − P(negative), pre-trained FinBERT | Does the Fed describe the economy as good or bad? |
+
+- Stored in a new table `doc_scores`, with the model name.
+- Run: `python -m nlp.score`
+- Check: STANCE is high in 2022 (rapid hikes) and low in 2020 (cuts to near zero).
+
+**Step 5. Weekly features** · `nlp/news_features.py`
+- Assign each document to a week by release time (16:00 ET cut-off, existing `assign_week`).
+- Weekly value = weighted mean of documents from the last 8 weeks, weight 0.5^(age in days / 14).
+- z = (value − mean of the previous 156 weeks) / their standard deviation.
+- Every ETF gets the same 3 numbers; its own Ridge learns its own reaction.
+- Run: `pytest tests/test_news_features.py`
+- Check: adding a future document leaves all earlier features unchanged.
+
+**Step 6. News views in Black–Litterman** · `simulation/strategies.py`
+- Ridge per ETF: q = a + b₁·STANCE + b₂·ΔSTANCE + b₃·SENT, the excess return over the next
+  4 weeks. Same `generate_views` as the technical views: view only if |q| > 0.5σ, Ω = c·σ².
+- Combined strategy: stack P and q by rows, Ω block-diagonal. `posterior` does not change.
+- Run on 2013–2017 first:
+  `python -m simulation.experiment --start 2013-01-01 --end 2017-12-31 --out reports/validation`
+- Check: count the news views per year. With almost none, the news strategy equals "no views"
+  and says nothing about news; adjust the threshold on 2013–2017 only.
+
+**Step 7. Evaluate** · `simulation/experiment.py`, `simulation/report.py`
+- Fix all settings, then run 2018–2023 once.
+
+  | Strategy | Shows |
+  |---|---|
+  | BL, no views | starting point |
+  | BL + technical | value of price signals |
+  | BL + news | value of Fed text alone |
+  | BL + technical + news | **value of Fed text beyond prices** |
+
+- Report return, volatility, Sharpe, maximum drawdown and turnover, 2013–2017 and 2018–2023
+  separately, with a stationary bootstrap for the Sharpe difference (block length 8 weeks,
+  5,000 resamples).
+- No improvement is also a valid result and is reported as such.
+
+**Cut first if time runs out:** FinBERT fine-tuning (use TF-IDF), then SENT, then the bootstrap.
+**Not in this sprint:** FNSPID and sector news, topic labels, press conferences, uncertainty
+index, placebo, sensitivity analysis. They are presented as future work.
 
 ### C9: Web simulator
 - FastAPI: `POST /backtest`, `GET /runs`, `GET /compare`, `GET /week/{date}`.
@@ -120,37 +195,40 @@ is mounted into the backend container as a volume, so no database server is need
 
 ## Schedule
 
-| Weeks | Dates | Milestones |
-|---|---|---|
-| 7–8 | 30 Oct – 13 Nov | C0–C4 (minimal versions) → progress report |
-| 9–10 | 16 Nov – 27 Nov | C5, C6 baselines |
-| 11 | 30 Nov – 04 Dec | C6 FinBERT fine-tuning and scoring, C7 |
-| 12–13 | 07 Dec – 18 Dec | C8 |
-| 14–15 | 21 Dec – 01 Jan | C9, report drafting |
-| 16–17 | 04 Jan – 15 Jan | Presentation, final report |
+| Dates | Work |
+|---|---|
+| 30 Oct – 17 Nov | C0–C4: done |
+| Fri 1 Jan | Steps 1–3: documents, sentences, stance classifier |
+| Sat 2 Jan | Steps 4–7: scores, features, news views, evaluation |
+| 3 – 7 Jan | Slides and rehearsal |
+| 8 Jan | Final presentation |
+| 9 – 15 Jan | Final report; C9 only if time allows |
 
 ## Deviations from the proposal
 
 | Proposal | Implementation | Reason |
 |---|---|---|
 | MySQL database | SQLite (single file, Python standard library) | The simulator is read-mostly and single-user; no server to run or deploy. |
-| ~1,500 topic labels, 200 double-annotated | ~600–800 labels, LLM-assisted and reviewed by hand; 150–200 annotated independently by a second person for Cohen's κ | Workload; the reduced set is stratified by year, source and topic. |
+| FOMC text and FNSPID financial news | FOMC statements and minutes only | Time. Conclusions are about Fed communication, not news in general. |
+| Own topic labels; multi-task FinBERT (topic, sentiment, stance) | Public stance labels (Shah et al., 2023); FinBERT fine-tuned for stance only, pre-trained FinBERT for sentiment | No time for annotation. |
+| Topic, sector and uncertainty indices | STANCE, ΔSTANCE, SENT | Follows from using FOMC text only. |
 
 ## Open decisions
 
-- [ ] Second annotator for Cohen's κ (a classmate is preferred over an LLM, which would not
-      be inter-annotator agreement in the usual sense).
-- [ ] FNSPID sample size per sector and year, given scoring cost.
-- [ ] GPU for fine-tuning: Colab, Kaggle or cloud.
-- [ ] Frontend scope: weekly drill-down may be delivered last.
+- [ ] Is the web simulator (C9) required for the course?
+- [ ] Where to fine-tune FinBERT if it is too slow on the local machine: Colab or Kaggle.
+- [ ] Ridge `alpha` (fixed at 1.0) and the turnover penalty are not tuned yet; use 2013–2017 only.
 
 ## Known limitations
 
-- **Text model and the test period.** Document scores are computed once, offline. If the
-  NLP model is trained on labelled data from 2018–2023 (the FOMC stance dataset extends to
-  2022), the test-period scores contain mild look-ahead. Training only on pre-2018 examples,
-  or reporting both variants, will be decided in C6.
-- **Domain shift.** The sentiment and stance datasets are sentence-level text from financial
-  reports and FOMC documents; news headlines differ in style.
+- **The test period has been seen.** The November run covered 2013–2023, so 2018–2023 is not an
+  untouched holdout for the technical strategies. This must be stated in the report.
+- **Text model and time.** The stance classifier is trained on sentences up to 2012, so scores
+  from 2013 on use no later labels. Scores before 2013 are partly in-sample; they are used only
+  to train the Ridge.
+- **Domain shift.** Pre-trained FinBERT learned sentiment from financial news and reports, not
+  from Fed documents.
+- **Few events.** There are about 16 documents a year, so the news signal changes slowly and
+  the evidence is limited.
 - **Independent view errors.** The block-diagonal Ω assumes news and technical view errors
   are uncorrelated, as stated in the proposal.

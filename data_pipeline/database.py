@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS macro_daily (
     PRIMARY KEY (date, series)
 );
 
+CREATE TABLE IF NOT EXISTS documents (
+    doc_id       TEXT PRIMARY KEY,      -- e.g. minutes_20130130
+    doc_type     TEXT NOT NULL,         -- statement | minutes
+    meeting_date TEXT NOT NULL,         -- last day of the meeting; not when the text was public
+    released_at  TEXT NOT NULL,         -- UTC; the backtest may read the text from here on
+    url          TEXT NOT NULL,
+    text         TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS backtest_runs (
     run_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
