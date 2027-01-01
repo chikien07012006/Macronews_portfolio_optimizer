@@ -189,8 +189,8 @@ def read_document(link: Link) -> dict | None:
 def load_documents(conn) -> pd.DataFrame:
     """All stored documents in release order, with ``released_at`` in New York time."""
     docs = query(conn, "SELECT * FROM documents ORDER BY released_at, doc_id",
-                 parse_dates=["meeting_date", "released_at"])
-    docs["released_at"] = docs["released_at"].dt.tz_convert(TIMEZONE)
+                 parse_dates=["meeting_date"])
+    docs["released_at"] = pd.to_datetime(docs["released_at"], utc=True).dt.tz_convert(TIMEZONE)
     return docs
 
 
