@@ -16,6 +16,7 @@ the current holdings (proposal, Algorithm 1), so the turnover penalty is measure
 """
 from __future__ import annotations
 
+import copy
 import sqlite3
 from collections.abc import Callable
 from functools import cached_property
@@ -33,7 +34,7 @@ from optimization.ledoit_wolf import ledoit_wolf_cov
 from optimization.optimizer import solve_qp
 from simulation.backtest import Strategy
 from simulation.features import technical_features
-from simulation.views import forward_target, generate_views, stack_views
+from simulation.views import forecast_assets, forward_target, stack_views, views_from_forecasts
 
 
 class Inputs:
@@ -50,6 +51,7 @@ class Inputs:
         self.features = technical_features(self.weekly, self.daily, cfg)   # plain returns
         self.target = forward_target(self.weekly_excess, cfg.views.horizon_weeks)  # excess
         self._cov: dict[pd.Timestamp, pd.DataFrame] = {}
+        self._forecasts: dict[str, dict[pd.Timestamp, pd.DataFrame]] = {"tech": {}, "news": {}}
         self._views: dict[tuple[str, pd.Timestamp], tuple] = {}
 
     @cached_property
@@ -65,17 +67,36 @@ class Inputs:
             self._cov[t] = ledoit_wolf_cov(self.daily, t, risk.cov_window_days, risk.horizon_days).cov
         return self._cov[t]
 
-    def views(self, source: str, t: pd.Timestamp) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
-        """Ridge views (P, q, Omega) at t from one source: "tech" or "news"."""
-        key = (source, pd.Timestamp(t))
-        if key not in self._views:
+    def with_news(self, news: pd.DataFrame | None = None) -> Inputs:
+        """A copy with its own list of views and, if given, other news features. Everything
+        that stays the same (covariances, forecasts) is shared, not computed again."""
+        other = copy.copy(self)
+        other._views = {}
+        if news is not None:
+            other.news = news
+            other._forecasts = {"tech": self._forecasts["tech"], "news": {}}
+        return other
+
+    def forecasts(self, source: str, t: pd.Timestamp) -> pd.DataFrame:
+        """Ridge forecasts at t from one source, "tech" or "news" (see ``forecast_assets``)."""
+        t, done = pd.Timestamp(t), self._forecasts[source]
+        if t not in done:
+            features = {"tech": lambda: self.features, "news": lambda: self.news}[source]()
             v = self.cfg.views
-            features, c = {"tech": lambda: (self.features, v.c_tech),
-                           "news": lambda: (self.news, v.c_news)}[source]()
             alpha = v.ridge_alpha if v.ridge_alpha is not None else 1.0
-            self._views[key] = generate_views(features, self.target, t, list(self.cov(t).index),
-                                              self.cfg, c=c, alpha=alpha, name=source)
-        return self._views[key]
+            done[t] = forecast_assets(features, self.target, t, list(self.cov(t).index), self.cfg, alpha)
+        return done[t]
+
+    def views(self, source: str, t: pd.Timestamp, prior: pd.Series | None = None
+              ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+        """Views (P, q, Omega) at t from one source. With ``prior`` the historical mean in the
+        forecasts is replaced by it (ablation only)."""
+        v = self.cfg.views
+        c = {"tech": v.c_tech, "news": v.c_news}[source]
+        out = views_from_forecasts(self.forecasts(source, t), list(self.cov(t).index),
+                                   v.signal_threshold, c, source, prior)
+        self._views[(source, pd.Timestamp(t))] = out
+        return out
 
     def views_used(self) -> pd.DataFrame:
         """One row per view created so far: decision_date, source, ticker, q, omega."""
@@ -93,15 +114,20 @@ def previous_weights(w_current: pd.Series, assets: list[str], cfg: Config) -> pd
     return w
 
 
-def _bl_with_views(inp: Inputs, *sources: str) -> Strategy:
-    """Equilibrium prior + Ridge views of the given sources -> Black-Litterman -> QP."""
+def bl_with_views(inp: Inputs, *sources: str, remove_mean: bool = False) -> Strategy:
+    """Equilibrium prior + Ridge views of the given sources -> Black-Litterman -> QP.
+
+    ``remove_mean``: views contain only what the features say, not the asset's average past
+    return (ablation only).
+    """
     cfg, opt = inp.cfg, inp.cfg.optimizer
 
     def strategy(t: pd.Timestamp, w_current: pd.Series) -> pd.Series:
         cov = inp.cov(t)
         assets = list(cov.index)
         pi, _ = equilibrium_prior(cov, cfg)
-        P, q, omega = stack_views(*(inp.views(source, t) for source in sources))
+        P, q, omega = stack_views(*(inp.views(source, t, pi if remove_mean else None)
+                                       for source in sources))
         mu, cov_bl = posterior(cov, pi, P, q, omega, cfg.prior.tau)
         w_prev = previous_weights(w_current, assets, cfg)
         return solve_qp(mu, cov_bl, w_prev, opt.gamma, opt.w_max, opt.turnover_penalty, opt.solver)
@@ -110,15 +136,15 @@ def _bl_with_views(inp: Inputs, *sources: str) -> Strategy:
 
 
 def bl_technical(inp: Inputs) -> Strategy:
-    return _bl_with_views(inp, "tech")
+    return bl_with_views(inp, "tech")
 
 
 def bl_news(inp: Inputs) -> Strategy:
-    return _bl_with_views(inp, "news")
+    return bl_with_views(inp, "news")
 
 
 def bl_technical_news(inp: Inputs) -> Strategy:
-    return _bl_with_views(inp, "tech", "news")
+    return bl_with_views(inp, "tech", "news")
 
 
 def bl_no_views(inp: Inputs) -> Strategy:

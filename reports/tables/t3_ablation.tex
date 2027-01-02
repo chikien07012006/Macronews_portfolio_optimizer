@@ -1,0 +1,25 @@
+\begin{table}[t]
+\centering
+\small
+\caption{Ablation of the views. Return and volatility in \% per year. Variants ``Without'' use technical and news views with one news feature left out; ``mean removed'' replaces each asset's average past return in the forecast by the equilibrium return.}
+\label{tab:ablation}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+ & \multicolumn{4}{c}{Validation 2013--2017} & \multicolumn{4}{c}{Test 2018--2023} \\
+Views & Return & Vol. & Sharpe & News views & Return & Vol. & Sharpe & News views \\
+\midrule
+No views & 11.0 & 7.7 & 1.35 & 0 & 7.2 & 15.5 & 0.41 & 0 \\
+Technical & 12.2 & 8.8 & 1.32 & 0 & 8.6 & 16.0 & 0.48 & 0 \\
+News & 11.1 & 8.7 & 1.23 & 152 & 7.2 & 17.1 & 0.38 & 451 \\
+Technical + news & 12.3 & 9.6 & 1.23 & 152 & 7.2 & 17.6 & 0.38 & 451 \\
+\midrule
+Without STANCE & 12.3 & 9.9 & 1.19 & 289 & 5.7 & 17.7 & 0.29 & 156 \\
+Without D\_STANCE & 13.0 & 9.0 & 1.38 & 152 & 7.6 & 17.3 & 0.40 & 364 \\
+Without SENT & 12.2 & 9.9 & 1.19 & 166 & 7.4 & 17.3 & 0.39 & 348 \\
+\midrule
+Technical, mean removed & 10.2 & 7.7 & 1.27 & 0 & 7.2 & 14.3 & 0.42 & 0 \\
+News, mean removed & 10.5 & 7.6 & 1.32 & 33 & 6.8 & 14.3 & 0.40 & 108 \\
+Technical + news, mean removed & 10.2 & 7.6 & 1.28 & 33 & 6.9 & 14.3 & 0.41 & 108 \\
+\bottomrule
+\end{tabular}
+\end{table}

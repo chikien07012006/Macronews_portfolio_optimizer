@@ -1,213 +1,245 @@
 # MacroNews Portfolio Lab
 
-A Black--Litterman portfolio simulator for U.S. sector ETFs, driven first by technical
-signals and designed to incorporate news signals later (COMP3090 Course-related Project 2,
-VinUniversity).
+**Does the language of the Federal Reserve help a portfolio beyond what prices already say?**
 
-Momentum, short-term reversal and volatility currently produce *technical views*.
-Black--Litterman blends those views with market-implied returns, and a long-only
-mean--variance optimizer with a turnover penalty rebalances the portfolio every week.
-The planned NLP pipeline will later add news views from Federal Reserve communications and
-financial news.
+A weekly portfolio simulator for U.S. sector ETFs, Treasury bonds and gold. It reads 18 years of
+Federal Open Market Committee (FOMC) statements and minutes with pre-trained language models,
+turns them into return forecasts, and combines those with price-based forecasts in a
+Black–Litterman portfolio. Every step sees only what was public at that moment.
 
-The central research question: **do news-based views add information beyond what prices
-already reflect?**
+*COMP3090 Course-related Project 2, VinUniversity.*
 
-> Educational research tool. It replays historical data only, performs no live or paper
-> trading, and is not investment advice.
+> Educational research tool. It replays historical data only, performs no live or paper trading,
+> and is not investment advice.
+
+**Contents:** [Findings](#findings) · [How it works](#how-it-works) · [Getting started](#getting-started) ·
+[Experiments](#experiments) · [Limitations](#limitations) · [Future work](#future-work) ·
+[Repository](#repository)
+
+## Findings
+
+**News views did not improve the portfolio in either period, and the data cannot rule out a small
+effect in either direction.**
+
+| Views in Black–Litterman | Sharpe 2013–2017 | Sharpe 2018–2023 | Return 2018–2023 | Max. drawdown 2018–2023 |
+|---|---:|---:|---:|---:|
+| None | 1.35 | 0.41 | 7.2% | 27.4% |
+| Technical | 1.32 | **0.48** | **8.6%** | **26.5%** |
+| News | 1.23 | 0.38 | 7.2% | 36.7% |
+| Technical + news | 1.23 | 0.38 | 7.2% | 36.7% |
+
+Return is per year and after costs. Adding news to technical views changes the Sharpe ratio by
+−0.09 (95% interval −0.22 to 0.07) in 2013–2017 and by −0.10 (−0.34 to 0.23) in 2018–2023.
+
+![Growth of one dollar](reports/figures/f1_cumulative_value.png)
+
+### Why the news did not help
+
+1. **The features add no measurable forecasting power.** Measured against each ETF's own past
+   average return, the news forecasts have an out-of-sample R² of −0.07 (2013–2017) and
+   about 0 (2018–2023). The technical forecasts do no better (−0.04 and about 0).
+2. **Many news views are not about news.** A large part of each view is the ETF's average past
+   return, which the regression intercept carries: 67% of an average news view in 2013–2017
+   and 44% in 2018–2023. All 152 news views of the first period are positive.
+3. **One episode dominates.** The regressions learned that a dovish Fed is followed by rising
+   sector ETFs. The Fed turned dovish in 2019, so the news views turned optimistic (271 of the
+   603 views fall in that year) and the portfolio had sold all bonds and gold by February 2020.
+   It then lost 36.7% in the Covid crash, against 26.5% with technical views only. In 2018 the same
+   rule had helped: −0.5% against −3.5%.
+
+![What the forecasts consist of](reports/figures/f6_forecast_parts.png)
+
+4. **Real news does no better than misdated news.** As a placebo, the news series was shifted to wrong dates
+   50 times. In 2013–2017, 37 of the 50 placebos had a higher Sharpe ratio than the real news (1.23, placebo
+   average 1.27); in 2018–2023 all 50 did (0.38, placebo average 0.47). The last result
+   probably reflects the Covid episode, so it does not show that Fed text is harmful in general.
+
+![Real news against misdated news](reports/figures/f7_placebo.png)
+
+None of the other eight strategies beats holding SPY on return or Sharpe ratio over 2013–2023
+(13.3% per year, Sharpe 0.78). The full table is in
+[reports/tables/t1_metrics.csv](reports/tables/t1_metrics.csv).
 
 ## How it works
 
-The project runs in two phases.
-
-**1. Prepare (offline, once).** Daily ETF prices and the 3-month T-bill rate are downloaded
-for 2009--2023 and stored in a single SQLite file, `data/macronews.db`. Nothing in this
-phase makes portfolio decisions. FOMC/news ingestion and NLP scoring are the next extension.
-
-**2. Replay (the simulation).** The simulator walks forward one week at a time, as if living
-through the period. At each weekly decision date *t* (the last trading day of the week) it
-sees **only** what was knowable at that moment:
-
-- prices up to the close of *t*;
-- documents published up to 16:00 ET on *t* (later documents count towards the next week).
-
-From that snapshot it estimates risk, builds technical views, computes the
-Black--Litterman posterior and solves for new target weights. Trades are executed at the
-close of the next trading day; between rebalances the portfolio is marked to market daily.
-Then the clock advances to week *t + 1*.
-
-```
-              prepare (once)                          replay (week by week)
- ┌──────────────────────────────────┐      ┌───────────────────────────────────────────┐
- │ prices and T-bill                │      │ for each week t:                          │
- │   → data_pipeline → SQLite       │ ───▶ │   snapshot of data known at t             │
- │ future: documents → nlp → indices│      │   → views → Black--Litterman → QP         │
- └──────────────────────────────────┘      │   → trade at t+1 close → mark to market   │
-                                           └───────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph once["Prepare once"]
+        A["FOMC statements<br/>and minutes"] --> B["Sentences"]
+        B --> C["RoBERTa: hawkish / dovish<br/>FinBERT: positive / negative"]
+        C --> D[("SQLite")]
+        E["ETF prices, T-bill rate"] --> D
+    end
+    subgraph weekly["Repeat every week t"]
+        F["News features<br/>STANCE, D_STANCE, SENT"] --> H["One Ridge per ETF<br/>and source"]
+        G["Price features<br/>MOM, REV, VOL"] --> H
+        H --> I["Views<br/>P, q, Ω"]
+        I --> J["Black–Litterman"]
+        K["Ledoit–Wolf risk,<br/>equilibrium returns"] --> J
+        J --> L["Long-only optimizer"]
+        L --> M["Trade at the<br/>next close"]
+    end
+    D --> F
+    D --> G
+    D --> K
 ```
 
-Look-ahead bias is the main failure mode of a backtest, so every component that touches time
-has unit tests for it. The 2018–2023 test period is evaluated only once, at the end.
+**1. From text to three numbers per document.** 293 documents (149 statements, 144 minutes, 2006–2023)
+are split into 32,342 sentences. Two pre-trained models label each sentence; nothing is trained on
+returns here.
 
-## Repository layout
+| Feature | Definition | Question |
+|---|---|---|
+| `STANCE` | (hawkish − dovish) / policy-related sentences | Does the Fed lean towards tightening? |
+| `D_STANCE` | `STANCE` minus that of the previous document of the same type | Has the tone changed? |
+| `SENT` | mean of P(positive) − P(negative) | Is the economy described as good or bad? |
 
-```
-├── config.yaml          experiment parameters (universe, periods, model settings)
-├── common/              shared foundation: config loader, weekly decision calendar
-├── data_pipeline/       download, clean and store data in SQLite
-├── nlp/                 reserved for topic labels, FinBERT, scoring and news indices
-├── optimization/        risk model, Black–Litterman, mean-variance QP, baseline strategies
-├── simulation/          week-by-week replay, view generation, rebalancing, metrics
-├── backend/             FastAPI service (planned)
-├── frontend/            React web interface (planned)
-├── reports/             generated figures, tables and raw results
-├── tests/               pytest suite
-├── data/                local data and the SQLite database (git-ignored)
-└── docs/                project description and proposal
-```
+**2. From documents to weeks.** Each week uses the documents of the last 8 weeks, with a weight that
+halves every 14 days, and compares the result with the 156 weeks before it (z-score).
 
-Folders are plain Python packages run from the repository root; nothing needs to be
-installed as a package. Each folder has its own README:
-[common](common/README.md), [data_pipeline](data_pipeline/README.md),
-[optimization](optimization/README.md), [simulation](simulation/README.md),
-[nlp](nlp/README.md), [reports](reports/README.md) and [tests](tests/README.md).
+![Weekly news features](reports/figures/f4_news_features.png)
+
+**3. From features to views.** For every ETF, a Ridge regression forecasts the excess return of the next
+four weeks. It is refitted every week on all weeks whose outcome is already known. A forecast *q*
+becomes a view only if |*q*| > 0.5σ, where σ is the regression's out-of-fold error; the same error sets how
+strongly Black–Litterman trusts the view.
+
+**4. From views to trades.** Black–Litterman blends the views with equilibrium returns. A long-only
+optimizer (at most 30% per ETF, penalty on turnover) sets the weights, which are traded at the close of
+the next trading day at a cost of 5 basis points.
+
+**No look-ahead.** Look-ahead bias is the main failure mode of a backtest, so each rule below has unit tests:
+
+- prices are used up to the close of the decision day, documents up to 16:00 New York time;
+- minutes count from their release, about three weeks after the meeting, not from the meeting date;
+- a week enters the training data only after its four-week outcome is known;
+- changing future prices or documents leaves today's weights unchanged.
 
 ## Getting started
 
-Requires Python 3.11 or newer.
+Requires Python 3.11 or newer. Run everything from the repository root.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # optional: only to change data paths
+pip install -r requirements-nlp.txt     # includes requirements.txt; adds PyTorch and Transformers
 pytest
 ```
 
-Then build the local database (needs internet; the tests do not):
+**Build the database** `data/macronews.db` (needs internet; every command can be repeated safely):
 
 ```bash
-python -m data_pipeline.download_market   # ETF prices from Yahoo Finance
-python -m data_pipeline.download_fred     # 3-month T-bill rate from FRED
+python -m data_pipeline.download_market  # ETF prices, Yahoo Finance
+python -m data_pipeline.download_fred    # 3-month T-bill rate, FRED
+python -m data_pipeline.download_fomc    # statements and minutes, federalreserve.gov (about 1 min)
+python -m nlp.score                      # score all sentences (about 6 min on an M1 Pro; 1.9 GB of models)
 ```
 
-Both write to `data/macronews.db` and can be re-run safely. Next, run the
-[technical experiment](#run-the-technical-experiment).
-
-The NLP stack (PyTorch, Transformers) is large and only needed where FinBERT is fine-tuned or
-used for scoring, typically on a cloud GPU:
+**Reproduce the results:**
 
 ```bash
-pip install -r requirements-nlp.txt
+python -m simulation.experiment          # nine strategies, 2013-2023
+python -m simulation.ablation            # ablations, placebo, bootstrap (about 10 min, 4 processes)
+python -m simulation.report              # figures and tables in reports/
 ```
 
-## Configuration
-
-All experiment parameters live in [config.yaml](config.yaml), with values taken from the
-proposal. Load them with `common.config.load_config()`; individual values can be overridden
-for experiments without editing the file:
-
-```python
-from common.config import load_config
-
-cfg = load_config(overrides={"optimizer.w_max": 0.25, "news.half_life_days": 7})
-```
-
-Each saved simulation run stores the full configuration it used. Data paths
-(optional `MACRONEWS_DATA_DIR`, `MACRONEWS_DB_PATH`) are read from `.env`.
-
-## Run the technical experiment
-
-The experiment runner constructs one shared point-in-time input object, then runs the main
-method and every comparator over the same dates. It caches the Ledoit--Wolf covariance for
-each decision date, so all strategies use the same risk estimate. At a Friday decision date
-the main strategy uses only data available by that close:
-
-```
-daily/weekly returns up to t
-  → Ledoit--Wolf covariance → equilibrium prior
-  → MOM / REV / VOL → Ridge technical views
-  → Black--Litterman posterior → constrained QP target weights
-  → execution at the next trading-day close → daily mark-to-market
-```
+**Look inside one step:**
 
 ```bash
-# Development / validation run only: preserves the 2018--2023 holdout.
-python -m simulation.experiment --start 2013-01-01 --end 2017-12-31 --out reports/validation
-python -m simulation.report --out reports/validation
+python -m nlp.preprocess --doc minutes_20130130       # clean sentences of a document
+python -m nlp.score --show statement_20220615         # label of every sentence
+python -m nlp.news_features --week 2022-06-17         # how the three numbers of a week arise
 ```
 
-The runner writes NAV, weekly returns, turnover, weights and metrics under `results/`; the
-report command turns these into PDF/PNG figures and CSV/LaTeX tables. Options such as `--only`
-(run selected strategies) and `--save-db` (store runs in SQLite) are described in
-[simulation/README.md](simulation/README.md). Do not inspect and tune
-against 2018--2023 while developing parameters: doing so turns that intended final holdout
-into validation data.
+All parameters are in [config.yaml](config.yaml) and can be overridden in code with
+`load_config(overrides={"optimizer.w_max": 0.25})`. Data paths can be set in `.env`
+(see `.env.example`).
 
-### Methods compared
+## Experiments
 
-| Method | Purpose |
+2013–2017 is the validation period and 2018–2023 the test period. The news settings and the list of
+experiments were fixed before the news strategies were run on the test period.
+
+| Strategy | Role |
 |---|---|
-| BL + technical views | Main method: equilibrium prior plus Ridge forecasts from momentum, reversal and volatility. |
-| BL (no views) | Isolates the incremental value of technical views. |
-| Markowitz | Uses historical mean excess returns instead of the Black--Litterman prior. |
-| Minimum variance | Uses covariance only to target the lowest-risk allocation. |
-| Inverse volatility | Uses each asset's own volatility, ignoring correlations and return forecasts. |
-| Equal weight | Transparent 1/N allocation comparator. |
-| SPY buy-and-hold | Market benchmark: the outcome of buying SPY once and holding it, not a portfolio-optimization baseline. |
+| BL + technical + news | Full method |
+| BL + technical views, BL + news views | One source of views each |
+| BL (no views) | Equilibrium returns only; shows what views add |
+| Markowitz | Historical mean returns instead of Black–Litterman |
+| Minimum variance, inverse volatility, equal weight | Baselines without return forecasts |
+| SPY buy-and-hold | The market |
 
-## Current report artifacts
+| Ablation | Question |
+|---|---|
+| Sources | What does each source of views add? |
+| Leave one feature out | Which of the three news features matters? |
+| Mean removed | What remains if views contain only what the features say? |
+| Placebo | Does news shifted to the wrong dates do as well as the real news? |
 
-The committed artifacts in [`reports/`](reports/) were generated for **2013--2023** and
-therefore include both the development period and the intended 2018--2023 holdout. They are
-useful for checking the end-to-end pipeline, but should not be presented as the untouched
-final test if their results informed any design choice.
+![Sharpe differences with bootstrap intervals](reports/figures/f5_sharpe_differences.png)
 
-![Cumulative value of one dollar invested](reports/figures/f1_cumulative_value.png)
+Every 95% interval includes zero (stationary bootstrap, mean block of 8 weeks, 5,000 resamples).
+Leaving out `D_STANCE` gives the largest gain in 2013–2017 (+0.15, p = 0.07), but almost none in
+2018–2023 (+0.02). All values are in
+[reports/tables/t3_ablation.csv](reports/tables/t3_ablation.csv).
 
-![Drawdown from prior peak](reports/figures/f2_drawdown.png)
+![Drawdown from the previous peak](reports/figures/f2_drawdown.png)
 
-![Rolling 52-week Sharpe ratio and volatility](reports/figures/f3_rolling_sharpe_volatility.png)
+## Limitations
 
-The corresponding [performance table](reports/tables/t1_metrics.csv) and
-[calendar-year returns](reports/tables/t2_annual_returns.csv) are also available. In this
-2013--2023 exploratory run, SPY has the largest annualized return (13.3%) and Sharpe (0.78),
-while BL + technical views has lower annualized volatility (13.2% versus 16.2%) and smaller
-maximum drawdown (26.5% versus 33.7%). This is a return--risk trade-off, rather than evidence
-that the active allocation beats the market benchmark.
+- **The test period is not untouched.** The price-based strategies were already run on 2018–2023 in November,
+  before the news views existed.
+- **Little evidence.** There are about 16 documents a year, and consecutive four-week outcomes overlap.
+  A moderate real effect would not be detected.
+- **Mild look-ahead in the text model.** The stance model was trained on Fed minutes from 1996–2024. It learned
+  to read sentences, not to predict prices, but the effect was not measured.
+- **Labelling errors.** The stance model is right on 77% of its authors' 150 test sentences. It was trained on
+  minutes only and scores statements as more dovish, which makes `STANCE` jump when a new document
+  arrives, most visibly in 2010–2014.
+- **Simplified view errors.** Errors of news and technical views are treated as independent although both predict
+  the same returns, so Black–Litterman is too confident when they agree.
+- **Path dependence.** The turnover penalty keeps portfolios near their previous weights. Two strategies with
+  identical views from 2018 on can still differ, so small Sharpe differences mean little.
+- **Untuned settings.** The Ridge penalty, the view threshold and the turnover penalty were not optimized.
 
-## Data
+## Future work
 
-| Source | Content | Access |
+- Measure the **surprise** in a document relative to market expectations (for example federal funds futures)
+  instead of its tone.
+- Standardize statements and minutes separately, and add topics such as inflation and employment.
+- Add news about individual sectors, which would give each ETF its own signal.
+- Remove the average past return from the views, and test horizons shorter than four weeks.
+- Estimate the correlation between the errors of the two sources of views.
+
+## Repository
+
+```
+├── config.yaml       all experiment parameters
+├── common/           configuration, weekly decision calendar
+├── data_pipeline/    downloads and SQLite storage
+├── nlp/              sentence cleaning, scoring, weekly news features
+├── optimization/     risk model, Black–Litterman, optimizer, baselines
+├── simulation/       views, strategies, backtest, ablation, report
+├── reports/          generated results, figures and tables
+├── tests/            pytest suite
+├── data/             local database (not in git)
+└── docs/             project description and proposal
+```
+
+Each package has its own README: [common](common/README.md), [data_pipeline](data_pipeline/README.md),
+[nlp](nlp/README.md), [optimization](optimization/README.md), [simulation](simulation/README.md),
+[reports](reports/README.md), [tests](tests/README.md). The full methodology is in the
+[proposal](docs/project_proposal.pdf); progress, schedule and deviations from the proposal are in
+[plan.md](plan.md). A web interface is planned only if time allows.
+
+## Data and models
+
+| Source | Use | Reference |
 |---|---|---|
-| Yahoo Finance | Daily adjusted prices: 9 SPDR sector ETFs, TLT, GLD, SPY (XLRE, XLC optional) | `yfinance` |
-| FRED | 3-month T-bill rate (DTB3), the risk-free rate | public CSV export, no key |
-| Federal Reserve | FOMC statements, minutes, press-conference transcripts (planned) | public website |
-| FNSPID | Time-stamped financial news linked to S&P 500 tickers (planned) | public dataset |
-| Financial PhraseBank, Shah et al. (2023) | Labelled sentiment and hawkish/dovish sentences (planned) | public datasets |
+| Yahoo Finance | Daily adjusted prices of 9 sector ETFs, TLT, GLD, SPY | via `yfinance` |
+| FRED | 3-month T-bill rate (`DTB3`) | public CSV export |
+| Federal Reserve | FOMC statements and minutes | [federalreserve.gov](https://www.federalreserve.gov/monetarypolicy.htm) |
+| Stance model | Hawkish / dovish / neutral / irrelevant | [Shah et al. (2025)](https://huggingface.co/gtfintechlab/model_federal_reserve_system_stance_label), CC BY-NC-SA 4.0 |
+| FinBERT | Positive / negative / neutral | [Araci (2019)](https://huggingface.co/ProsusAI/finbert) |
 
-Data files and the database are not committed; they are rebuilt by the pipeline. All sources
-are used under their terms of use.
-
-## Status
-
-Development follows the milestones in [plan.md](plan.md): the price-based path is built
-first, so a working technical-only simulation exists before the NLP path is added.
-
-| Milestone | Scope | Status |
-|---|---|---|
-| C0 | Configuration, decision calendar, SQLite storage | Done |
-| C1 | Market data download, storage, returns and validation | Done |
-| C2 | Ledoit--Wolf risk model, equilibrium prior, Black--Litterman, constrained QP and baselines | Done |
-| C3 | Momentum, reversal and volatility features; purged Ridge technical views | Done |
-| C4 | Weekly point-in-time replay, execution lag, costs, metrics and saved runs | Done |
-| C4 reporting | Experiment runner; PDF/PNG figures and CSV/LaTeX tables | Done |
-| C5--C7 | Text collection, NLP scoring, news indices and news views | Planned |
-| C8 | Final evaluation, ablations, placebo and sensitivity analysis | Planned |
-| C9--C10 | Web simulator and final deliverables | Planned |
-
-## Documentation
-
-- [docs/project_proposal.pdf](docs/project_proposal.pdf): full methodology
-- [docs/project_description.pdf](docs/project_description.pdf): project summary
-- [plan.md](plan.md): implementation plan, schedule and design decisions
+Downloaded data and models are not stored in the repository.

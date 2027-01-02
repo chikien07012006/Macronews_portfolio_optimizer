@@ -1,6 +1,6 @@
 # Implementation Plan
 
-MacroNews Portfolio Lab · last updated 2027-01-01
+MacroNews Portfolio Lab · last updated 2027-01-02
 
 This document describes how the system in [docs/project_proposal.pdf](docs/project_proposal.pdf)
 is being built: the milestones, their order, the schedule, and where the implementation
@@ -84,7 +84,7 @@ is mounted into the backend container as a volume, so no database server is need
   turnover. Runs saved with their configuration.
 - **Result: a technical-only simulation running end to end (progress report).**
 
-### C5–C8: News views from FOMC text — 2-day sprint, 1–2 January
+### C5–C8: News views from FOMC text — done (sprint of 1–2 January)
 
 **Question:** do views built from Federal Reserve text improve the portfolio beyond what
 technical views already give? The key comparison is *technical + news* against *technical only*.
@@ -171,11 +171,15 @@ The commands below are the planned interface; each one exists once its step is c
 - Report return, volatility, Sharpe, maximum drawdown and turnover, 2013–2017 and 2018–2023
   separately, with a stationary bootstrap for the Sharpe difference (block length 8 weeks,
   5,000 resamples).
-- No improvement is also a valid result and is reported as such.
+- Ablations, fixed before the test period was run: sources, leave one news feature out, past
+  average return removed from the views, placebo with time-shifted news.
+- Run: `python -m simulation.experiment`, `python -m simulation.ablation`, `python -m simulation.report`.
+- No improvement is also a valid result and is reported as such. **Result: see
+  [README.md](README.md#findings).**
 
 **Cut first if time runs out:** SENT, then the bootstrap.
 **Not in this sprint:** FNSPID and sector news, topic labels, press conferences, uncertainty
-index, placebo, sensitivity analysis. They are presented as future work.
+index, sensitivity analysis. They are presented as future work.
 
 ### C9: Web simulator
 - FastAPI: `POST /backtest`, `GET /runs`, `GET /compare`, `GET /week/{date}`.

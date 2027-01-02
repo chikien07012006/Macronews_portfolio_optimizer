@@ -70,8 +70,8 @@ def _asset_forecast(
     min_train: int,
     alpha: float,
     gap: int,
-) -> tuple[float, float] | None:
-    """(q_hat, sigma2) for one asset, or None if it has no features at t or too little history."""
+) -> tuple[float, float, float] | None:
+    """(q_hat, training mean, sigma2) for one asset, or None if it has no features at t or too little history."""
     if asset not in target.columns or asset not in features.index.get_level_values("ticker"):
         return None
     z = features.xs(asset, level="ticker")
@@ -87,7 +87,67 @@ def _asset_forecast(
     sigma2 = _oof_mse(x_train, y_train, alpha, gap)
     model = Ridge(alpha=alpha).fit(x_train, y_train)
     q_hat = float(model.predict(z.loc[[as_of]].to_numpy())[0])
-    return q_hat, sigma2
+    return q_hat, float(y_train.mean()), sigma2
+
+
+def forecast_assets(
+    features: pd.DataFrame,
+    target: pd.DataFrame,
+    as_of: pd.Timestamp,
+    assets: list[str],
+    cfg: Config,
+    alpha: float = 1.0,
+) -> pd.DataFrame:
+    """Ridge forecast of every asset at ``as_of``, before any view is selected.
+
+    Columns: ``q`` (forecast), ``mean`` (average label of the training weeks, the part of q
+    that does not depend on the features; q - mean is what the features add) and ``sigma2``
+    (out-of-fold mean squared error). Assets without features or history are left out.
+    """
+    if "ticker" not in features.index.names:
+        raise ValueError("features must be indexed by (decision_date, ticker)")
+    as_of, v = pd.Timestamp(as_of), cfg.views
+    train_weeks = training_weeks(target.index, as_of, v.horizon_weeks)
+    rows = {}
+    for asset in assets:
+        # TODO: CV for alpha (cfg.views.ridge_alpha); fixed at 1.0 for now
+        forecast = _asset_forecast(features, target, asset, as_of, train_weeks,
+                                   v.min_train_weeks, alpha, v.horizon_weeks)
+        if forecast is not None:
+            rows[asset] = forecast
+    return pd.DataFrame.from_dict(rows, orient="index", columns=["q", "mean", "sigma2"], dtype=float)
+
+
+def views_from_forecasts(
+    forecasts: pd.DataFrame,
+    assets: list[str],
+    threshold: float,
+    c: float,
+    name: str = "tech",
+    prior: pd.Series | None = None,
+) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    """Views (P, q, Omega) for the forecasts that are strong enough.
+
+    Standard rule (``prior`` is None): a view if |q| > threshold * sigma. With ``prior`` (the
+    equilibrium returns pi) the historical mean is taken out: a view if the feature part
+    |q - mean| > threshold * sigma, and its value is pi + (q - mean).
+    """
+    if c <= 0:
+        raise ValueError(f"c must be positive, got {c}")
+    q_hat, strength = forecasts["q"], forecasts["q"]
+    if prior is not None:
+        strength = forecasts["q"] - forecasts["mean"]
+        q_hat = prior.reindex(forecasts.index) + strength
+    kept = forecasts.index[strength.abs() > threshold * np.sqrt(forecasts["sigma2"])]
+
+    labels = [f"{name}:{asset}" for asset in kept]
+    P = pd.DataFrame(0.0, index=labels, columns=list(assets))
+    for label, asset in zip(labels, kept):
+        P.loc[label, asset] = 1.0
+    q = pd.Series(q_hat[kept].to_numpy(), index=labels, name="q", dtype=float)
+    omega = pd.DataFrame(np.diag(c * forecasts.loc[kept, "sigma2"].to_numpy()),
+                         index=labels, columns=labels, dtype=float)
+    return P, q, omega
 
 
 def generate_views(
@@ -111,35 +171,11 @@ def generate_views(
     Returns P (K x N), q (K) and a diagonal Omega (K x K). With no views K = 0: P is empty
     but still has the asset columns, which Black-Litterman treats as "no views".
     """
-    v = cfg.views
-    c = v.c_tech if c is None else c
+    c = cfg.views.c_tech if c is None else c
     if c <= 0:
         raise ValueError(f"c must be positive, got {c}")
-    if "ticker" not in features.index.names:
-        raise ValueError("features must be indexed by (decision_date, ticker)")
-    as_of = pd.Timestamp(as_of)
-    assets = list(assets)
-    train_weeks = training_weeks(target.index, as_of, v.horizon_weeks)
-
-    kept = []  # (asset, q_hat, sigma2)
-    for asset in assets:
-        # TODO: CV for alpha (cfg.views.ridge_alpha); fixed at 1.0 for now
-        forecast = _asset_forecast(features, target, asset, as_of, train_weeks,
-                                   v.min_train_weeks, alpha, v.horizon_weeks)
-        if forecast is None:
-            continue
-        q_hat, sigma2 = forecast
-        if abs(q_hat) > v.signal_threshold * np.sqrt(sigma2):
-            kept.append((asset, q_hat, sigma2))
-
-    labels = [f"{name}:{asset}" for asset, _, _ in kept]
-    P = pd.DataFrame(0.0, index=labels, columns=assets)
-    for label, (asset, _, _) in zip(labels, kept):
-        P.loc[label, asset] = 1.0
-    q = pd.Series([q_hat for _, q_hat, _ in kept], index=labels, name="q", dtype=float)
-    omega = pd.DataFrame(np.diag(np.array([c * s2 for _, _, s2 in kept], dtype=float)),
-                         index=labels, columns=labels)
-    return P, q, omega
+    forecasts = forecast_assets(features, target, as_of, list(assets), cfg, alpha)
+    return views_from_forecasts(forecasts, assets, cfg.views.signal_threshold, c, name)
 
 
 def stack_views(*views: tuple[pd.DataFrame, pd.Series, pd.DataFrame]

@@ -1,23 +1,34 @@
 # reports
 
-Generated outputs of the technical-only simulation. Do not edit by hand; regenerate with:
+Generated results, figures and tables. Do not edit by hand; regenerate with:
 
 ```bash
-python -m simulation.experiment      # writes results/ (2013-01-01 to 2023-12-31 by default)
-python -m simulation.report          # writes figures/ and tables/
+python -m simulation.experiment      # nine strategies -> results/
+python -m simulation.ablation        # ablations, placebo, bootstrap -> results/ablation_*.csv
+python -m simulation.report          # figures/ and tables/
 ```
 
-Use `--out DIR` on both commands to write somewhere else, for example
-`reports/validation` for a run that stays inside the development period.
+All three accept `--out DIR`, for example `--out reports/validation`. What the results mean is
+explained in the [main README](../README.md#findings).
 
-| Folder | Content |
+| Figure | Content |
 |---|---|
-| [results/](results/) | Raw experiment output: daily NAV, weekly returns, turnover, target weights per strategy, metrics. Column descriptions are in [simulation/README.md](../simulation/README.md#outputs-in-results). |
-| [figures/](figures/) | F1 cumulative value of one dollar, F2 drawdown from prior peak, F3 rolling 52-week Sharpe ratio and volatility. Each as PDF and PNG. |
-| [tables/](tables/) | T1 performance metrics and T2 calendar-year returns, each as CSV and LaTeX. |
+| F1 | Value of one dollar, by source of views and against the baselines |
+| F2 | Drawdown from the previous peak |
+| F3 | Rolling 52-week Sharpe ratio and volatility |
+| F4 | The three weekly news features |
+| F5 | Sharpe differences with 95% bootstrap intervals |
+| F6 | Forecasts split into past average return and the part added by the features |
+| F7 | Sharpe ratio with the real news against time-shifted news |
 
-## Read before citing
+| Table | Content |
+|---|---|
+| T1 | Performance of all strategies, 2013-2023 |
+| T2 | Calendar-year returns |
+| T3 | Ablation, separately for 2013-2017 and 2018-2023 |
 
-The committed files cover **2013-2023**, so they include the 2018-2023 holdout period. They
-show that the pipeline works end to end; they are not an untouched final test if any result
-here informed a design choice. The final evaluation is milestone C8 in [plan.md](../plan.md).
+Figures are stored as PDF and PNG, tables as CSV and LaTeX. The files in [results/](results/) are described
+in [simulation/README.md](../simulation/README.md#outputs-in-results).
+
+**Before citing:** the price-based strategies were already run on 2018-2023 in November, so this period is
+not an untouched test for them.

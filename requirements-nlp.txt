@@ -1,4 +1,4 @@
-# NLP stack (heavy): only needed where FinBERT is fine-tuned or used for scoring, e.g. a cloud GPU
+# NLP stack (heavy): only needed to score the documents (python -m nlp.score)
 -r requirements.txt
 torch>=2.5
 transformers>=4.45
