@@ -1,4 +1,4 @@
-"""Ridge view generator, shared by every feature source (technical now, news later).
+"""Ridge view generator, shared by every feature source (technical and news).
 
 For each asset i, a Ridge regression maps the asset's own standardized features Z(i,s)
 to its forward excess return y(i,s) over the next ``h`` weeks (h = cfg.views.horizon_weeks,
@@ -139,4 +139,20 @@ def generate_views(
     q = pd.Series([q_hat for _, q_hat, _ in kept], index=labels, name="q", dtype=float)
     omega = pd.DataFrame(np.diag(np.array([c * s2 for _, _, s2 in kept], dtype=float)),
                          index=labels, columns=labels)
+    return P, q, omega
+
+
+def stack_views(*views: tuple[pd.DataFrame, pd.Series, pd.DataFrame]
+                ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    """Combine views of several sources: rows of P and q stacked, Omega block-diagonal.
+
+    The zero blocks assume that the errors of different sources are uncorrelated.
+    """
+    P = pd.concat([v[0] for v in views])
+    if P.index.has_duplicates:
+        raise ValueError("view labels must be unique; give each source its own name")
+    q = pd.concat([v[1] for v in views])
+    omega = pd.DataFrame(0.0, index=P.index, columns=P.index)
+    for _, _, block in views:
+        omega.loc[block.index, block.columns] = block
     return P, q, omega

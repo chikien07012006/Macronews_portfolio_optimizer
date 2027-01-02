@@ -7,6 +7,8 @@ The news path: FOMC text to weekly news features. Steps and status are in
   into sentences (`python -m nlp.preprocess --show 5`).
 - [score.py](score.py): scores every document with two pre-trained models, stance and
   sentiment, and stores the result in `doc_scores` (`python -m nlp.score`).
+- [news_features.py](news_features.py): turns the document scores into three z-scored numbers
+  per decision week (`python -m nlp.news_features`).
 
 Documents are assigned to decision weeks with `common.calendar.assign_week`: anything
 published after 16:00 ET on a decision date belongs to the next week.

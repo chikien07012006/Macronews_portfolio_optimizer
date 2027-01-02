@@ -4,7 +4,7 @@
     python -m simulation.experiment --start 2013-01-01 --end 2017-12-31 --out reports/validation
 
 Writes to ``<out>/results/``: daily NAV, weekly returns at decision dates, weekly risk-free
-rate, turnover, metrics and the target weights of every strategy. Figures and tables are
+rate, turnover, metrics, the target weights of every strategy and the views that were used. Figures and tables are
 made from these files by ``python -m simulation.report``.
 """
 from __future__ import annotations
@@ -31,13 +31,12 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
-def run_all(conn, cfg, start: str, end: str, names: list[str] | None = None
+def run_all(conn, inputs: Inputs, start: str, end: str, names: list[str] | None = None
             ) -> dict[str, BacktestResult]:
-    inputs = Inputs(conn, cfg)
     results = {}
     for name in names or list(STRATEGIES):
         t0 = time.perf_counter()
-        results[name] = run_backtest(conn, STRATEGIES[name](inputs), cfg, start, end, name)
+        results[name] = run_backtest(conn, STRATEGIES[name](inputs), inputs.cfg, start, end, name)
         log.info("%-22s %6.1f s", name, time.perf_counter() - t0)
     return results
 
@@ -66,6 +65,20 @@ def save_results(results: dict[str, BacktestResult], rf_weekly: pd.Series, out: 
     return metrics
 
 
+def view_counts(views: pd.DataFrame, decisions: pd.DatetimeIndex, n_assets: int) -> pd.DataFrame:
+    """Per year and source: number of views, weeks with at least one, and share of the maximum."""
+    weeks = pd.Series(1, index=decisions).groupby(decisions.year).sum()
+    by = [views["decision_date"].dt.year.rename("year"), "source"]
+    index = pd.MultiIndex.from_product([weeks.index, sorted(views["source"].unique())],
+                                       names=["year", "source"])
+    out = pd.DataFrame({"views": views.groupby(by).size(),
+                        "weeks_with_views": views.groupby(by)["decision_date"].nunique()}
+                       ).reindex(index, fill_value=0)
+    out["weeks"] = weeks.reindex(out.index.get_level_values("year")).to_numpy()
+    out["share"] = out["views"] / (out["weeks"] * n_assets)
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
     cfg = load_config()
     parser = argparse.ArgumentParser(description="Backtest the main method and the baselines.")
@@ -81,9 +94,12 @@ def main(argv: list[str] | None = None) -> None:
 
     conn = connect(Settings.from_env().db_path)
     log.info("backtest %s .. %s", args.start, args.end)
-    results = run_all(conn, cfg, args.start, args.end, args.only)
+    inputs = Inputs(conn, cfg)
+    results = run_all(conn, inputs, args.start, args.end, args.only)
     rf_weekly = weekly_risk_free(conn)
     metrics = save_results(results, rf_weekly, Path(args.out) / "results")
+    views = inputs.views_used()
+    views.to_csv(Path(args.out) / "results" / "views.csv", index=False)
 
     if args.save_db:
         for name, r in results.items():
@@ -91,6 +107,10 @@ def main(argv: list[str] | None = None) -> None:
 
     with pd.option_context("display.float_format", "{:.4f}".format, "display.width", 140):
         log.info("\n%s", metrics)
+        if len(views):
+            decisions = next(iter(results.values())).decisions
+            log.info("\nViews per year (share = of all ETF-weeks)\n%s",
+                     view_counts(views, decisions, len(inputs.assets)))
     log.info("results written to %s", Path(args.out) / "results")
 
 

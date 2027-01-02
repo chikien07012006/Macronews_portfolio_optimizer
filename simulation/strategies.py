@@ -7,6 +7,7 @@ and sliced at t inside the strategies:
 
     covariance   Ledoit-Wolf on the 252 daily returns up to t (cached per date)
     features     MOM / REV / VOL at t (computed from returns up to t)
+    news         STANCE / D_STANCE / SENT at t (documents released by 16:00 ET on t)
     views        Ridge trained on weeks s with s + 4 <= t (purged inside generate_views)
     Markowitz    mean of the 156 weekly excess returns up to t
 
@@ -17,11 +18,14 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from functools import cached_property
 
 import pandas as pd
 
 from common.config import Config
 from data_pipeline.market_data import daily_returns, weekly_excess_returns, weekly_returns
+from nlp.news_features import news_features
+from nlp.score import load_scores
 from optimization import baselines
 from optimization.black_litterman import posterior
 from optimization.equilibrium_prior import equilibrium_prior, reference_weights
@@ -29,14 +33,16 @@ from optimization.ledoit_wolf import ledoit_wolf_cov
 from optimization.optimizer import solve_qp
 from simulation.backtest import Strategy
 from simulation.features import technical_features
-from simulation.views import forward_target, generate_views
+from simulation.views import forward_target, generate_views, stack_views
 
 
 class Inputs:
-    """Market data, features and labels for one universe, plus a covariance cache."""
+    """Market data, features and labels for one universe, plus caches for the
+    covariance and the views, so that all strategies use identical ones."""
 
     def __init__(self, conn: sqlite3.Connection, cfg: Config, assets: list[str] | None = None):
         self.cfg = cfg
+        self._conn = conn
         self.assets = list(cfg.universe.core) if assets is None else list(assets)
         self.daily = daily_returns(conn)[self.assets]
         self.weekly = weekly_returns(conn)[self.assets]
@@ -44,6 +50,12 @@ class Inputs:
         self.features = technical_features(self.weekly, self.daily, cfg)   # plain returns
         self.target = forward_target(self.weekly_excess, cfg.views.horizon_weeks)  # excess
         self._cov: dict[pd.Timestamp, pd.DataFrame] = {}
+        self._views: dict[tuple[str, pd.Timestamp], tuple] = {}
+
+    @cached_property
+    def news(self) -> pd.DataFrame:
+        """Weekly news features; loaded on first use, so price-only strategies need no scores."""
+        return news_features(load_scores(self._conn), self.weekly.index, self.assets, self.cfg)
 
     def cov(self, t: pd.Timestamp) -> pd.DataFrame:
         """Ledoit-Wolf covariance at t in the 4-week unit, shared by all strategies."""
@@ -52,6 +64,25 @@ class Inputs:
             risk = self.cfg.risk
             self._cov[t] = ledoit_wolf_cov(self.daily, t, risk.cov_window_days, risk.horizon_days).cov
         return self._cov[t]
+
+    def views(self, source: str, t: pd.Timestamp) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+        """Ridge views (P, q, Omega) at t from one source: "tech" or "news"."""
+        key = (source, pd.Timestamp(t))
+        if key not in self._views:
+            v = self.cfg.views
+            features, c = {"tech": lambda: (self.features, v.c_tech),
+                           "news": lambda: (self.news, v.c_news)}[source]()
+            alpha = v.ridge_alpha if v.ridge_alpha is not None else 1.0
+            self._views[key] = generate_views(features, self.target, t, list(self.cov(t).index),
+                                              self.cfg, c=c, alpha=alpha, name=source)
+        return self._views[key]
+
+    def views_used(self) -> pd.DataFrame:
+        """One row per view created so far: decision_date, source, ticker, q, omega."""
+        rows = [(t, source, label.split(":", 1)[1], q[label], omega.loc[label, label])
+                for (source, t), (_, q, omega) in self._views.items() for label in q.index]
+        return pd.DataFrame(rows, columns=["decision_date", "source", "ticker", "q", "omega"]
+                            ).sort_values(["decision_date", "source"], ignore_index=True)
 
 
 def previous_weights(w_current: pd.Series, assets: list[str], cfg: Config) -> pd.Series:
@@ -62,21 +93,32 @@ def previous_weights(w_current: pd.Series, assets: list[str], cfg: Config) -> pd
     return w
 
 
-def bl_technical(inp: Inputs) -> Strategy:
-    """Main method: equilibrium prior + technical Ridge views -> Black-Litterman -> QP."""
+def _bl_with_views(inp: Inputs, *sources: str) -> Strategy:
+    """Equilibrium prior + Ridge views of the given sources -> Black-Litterman -> QP."""
     cfg, opt = inp.cfg, inp.cfg.optimizer
-    alpha = cfg.views.ridge_alpha if cfg.views.ridge_alpha is not None else 1.0
 
     def strategy(t: pd.Timestamp, w_current: pd.Series) -> pd.Series:
         cov = inp.cov(t)
         assets = list(cov.index)
         pi, _ = equilibrium_prior(cov, cfg)
-        P, q, omega = generate_views(inp.features, inp.target, t, assets, cfg, alpha=alpha)
+        P, q, omega = stack_views(*(inp.views(source, t) for source in sources))
         mu, cov_bl = posterior(cov, pi, P, q, omega, cfg.prior.tau)
         w_prev = previous_weights(w_current, assets, cfg)
         return solve_qp(mu, cov_bl, w_prev, opt.gamma, opt.w_max, opt.turnover_penalty, opt.solver)
 
     return strategy
+
+
+def bl_technical(inp: Inputs) -> Strategy:
+    return _bl_with_views(inp, "tech")
+
+
+def bl_news(inp: Inputs) -> Strategy:
+    return _bl_with_views(inp, "news")
+
+
+def bl_technical_news(inp: Inputs) -> Strategy:
+    return _bl_with_views(inp, "tech", "news")
 
 
 def bl_no_views(inp: Inputs) -> Strategy:
@@ -127,6 +169,8 @@ def buy_and_hold(inp: Inputs, ticker: str | None = None) -> Strategy:
 # name -> factory, in the order used in figures and tables
 STRATEGIES: dict[str, Callable[[Inputs], Strategy]] = {
     "BL + technical views": bl_technical,
+    "BL + news views": bl_news,
+    "BL + technical + news": bl_technical_news,
     "BL (no views)": bl_no_views,
     "Markowitz": markowitz,
     "Min variance": min_variance,

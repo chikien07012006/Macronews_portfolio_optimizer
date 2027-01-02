@@ -31,7 +31,7 @@ Do not inspect or tune against 2018-2023 while developing: the default window in
 | File | Purpose |
 |---|---|
 | [features.py](features.py) | Momentum, short-term reversal and volatility, standardized across assets within each week. |
-| [views.py](views.py) | Ridge view generator: trains on weeks whose 4-week label is already known at the decision date (purged, expanding window) and returns absolute views `(P, q, Ω)`. Shared by technical and, later, news features. |
+| [views.py](views.py) | Ridge view generator: trains on weeks whose 4-week label is already known at the decision date (purged, expanding window) and returns absolute views `(P, q, Ω)`. Shared by technical and news features. |
 | [strategies.py](strategies.py) | The main method and every baseline as a `strategy(t, w_current) -> weights` function, plus the `Inputs` object that caches the covariance per date so all strategies share one risk estimate. |
 | [backtest.py](backtest.py) | Replay loop: decide at close of *t*, trade at the next trading-day close, charge costs on turnover (sum of absolute weight changes), mark to market daily; `save_run` persists a run. |
 | [metrics.py](metrics.py) | Annualized return and volatility, Sharpe, Sortino, maximum drawdown, CVaR 95%, turnover. |
@@ -40,7 +40,7 @@ Do not inspect or tune against 2018-2023 while developing: the default window in
 
 ## Strategies
 
-`BL + technical views` (main), `BL (no views)`, `Markowitz`, `Min variance`,
+`BL + technical views` (main), `BL + news views`, `BL + technical + news`, `BL (no views)`, `Markowitz`, `Min variance`,
 `Inverse volatility`, `Equal weight`, `SPY buy-and-hold`. See the table in the
 [root README](../README.md#methods-compared) for what each one isolates.
 
@@ -52,6 +52,7 @@ Do not inspect or tune against 2018-2023 while developing: the default window in
 | `returns_weekly.csv`, `rf_weekly.csv` | Weekly strategy returns and risk-free rate at decision dates. |
 | `turnover.csv` | Turnover (sum of absolute weight changes) at each execution date; the first trade from cash is 1.0. |
 | `weights_<strategy>.csv` | Target weights at each execution date. |
+| `views.csv` | Every view used: decision date, source (`tech` or `news`), ETF, forecast q and its Ω entry. |
 | `metrics.csv` | One row per strategy; the source of table T1. |
 
 ## Point-in-time rules

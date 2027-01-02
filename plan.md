@@ -142,7 +142,8 @@ The commands below are the planned interface; each one exists once its step is c
 - Weekly value = weighted mean of documents from the last 8 weeks, weight 0.5^(age in days / 14).
 - z = (value − mean of the previous 156 weeks) / their standard deviation.
 - Every ETF gets the same 3 numbers; its own Ridge learns its own reaction.
-- Run: `pytest tests/test_news_features.py`
+- Run: `python -m nlp.news_features`, then `python -m nlp.news_features --week 2022-06-17` to see
+  how the numbers of one week arise. Tests: `pytest tests/test_news_features.py`
 - Check: adding a future document leaves all earlier features unchanged.
 
 **Step 6. News views in Black–Litterman** · `simulation/strategies.py`
@@ -153,6 +154,9 @@ The commands below are the planned interface; each one exists once its step is c
   `python -m simulation.experiment --start 2013-01-01 --end 2017-12-31 --out reports/validation`
 - Check: count the news views per year. With almost none, the news strategy equals "no views"
   and says nothing about news; adjust the threshold on 2013–2017 only.
+- Result on 2013–2017: Sharpe 1.35 without views, 1.32 technical, 1.23 news, 1.23 both. There are
+  152 news views, all positive. About 70% of a typical view is the ETF's own average return (the
+  Ridge intercept), not news, and the news part did not predict returns (correlation −0.06).
 
 **Step 7. Evaluate** · `simulation/experiment.py`, `simulation/report.py`
 - Fix all settings, then run 2018–2023 once.
