@@ -39,6 +39,18 @@ CREATE TABLE IF NOT EXISTS documents (
     text         TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS doc_scores (
+    doc_id      TEXT PRIMARY KEY REFERENCES documents(doc_id),
+    hawkish     INTEGER NOT NULL,       -- sentences per stance label
+    dovish      INTEGER NOT NULL,
+    neutral     INTEGER NOT NULL,
+    irrelevant  INTEGER NOT NULL,
+    stance      REAL NOT NULL,          -- (hawkish - dovish) / (hawkish + dovish + neutral)
+    sent        REAL NOT NULL,          -- mean P(positive) - P(negative)
+    models      TEXT NOT NULL,          -- models and revisions that produced the scores
+    fingerprint TEXT NOT NULL           -- hash of sentences and models; a change means rescoring
+);
+
 CREATE TABLE IF NOT EXISTS backtest_runs (
     run_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

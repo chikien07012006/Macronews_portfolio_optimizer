@@ -39,7 +39,7 @@ deliberately differs from the proposal.
 | `data_pipeline/` | Downloading, cleaning and storing all data in SQLite | C0, C1, C5 |
 | `optimization/` | Ledoit–Wolf covariance, equilibrium prior, Black–Litterman, QP, baselines | C2 |
 | `simulation/` | Point-in-time replay, features and Ridge views, rebalancing, metrics | C3, C4, C7, C8 |
-| `nlp/` | Sentence splitting, stance classifier (TF-IDF, FinBERT), document scoring, weekly news features | C5–C7 |
+| `nlp/` | Sentence splitting, document scoring with pre-trained models, weekly news features | C5–C7 |
 | `backend/` | FastAPI: run, list and compare simulations, weekly drill-down | C9 |
 | `frontend/` | React interface for configuring and comparing runs | C9 |
 
@@ -118,35 +118,24 @@ The commands below are the planned interface; each one exists once its step is c
 - Run: `python -m nlp.preprocess --show 5`
 - Check: read 5 documents by hand.
 
-**Step 3. Train the stance classifier** · `nlp/stance.py`
-- Data: 2,480 sentences labelled dovish / hawkish / neutral (Shah et al., 2023), split by year:
-
-  | Period | Sentences | Use |
-  |---|---|---|
-  | up to 2012 | 1,464 | train |
-  | 2013–2017 | 372 | choose the model |
-  | from 2018 | 644 | test once |
-
-- Models: TF-IDF + logistic regression first, then fine-tuned FinBERT. Metric: macro-F1.
-- Run: `python -m nlp.stance --model tfidf`, then `--model finbert`
-- Check: both beat always predicting "neutral". Keep FinBERT only if it beats TF-IDF on 2013–2017.
-- **Fallback:** if FinBERT is not trained by the end of day 1, continue with TF-IDF. Later
-  steps do not change.
-- Understand: why split by year instead of at random?
-
-#### Day 2 (Sat 2 Jan): from scores to portfolio
-
-**Step 4. Score every document** · `nlp/score.py`
+**Step 3. Score every document** (replaces the former steps 3 and 4) · `nlp/score.py`
+- Two public pre-trained models, nothing trained by us: the Federal Reserve stance model of
+  Shah et al. (2025), `gtfintechlab/model_federal_reserve_system_stance_label`, and
+  `ProsusAI/finbert` for sentiment. FOMC-RoBERTa (2023) needs manual approval by its authors.
 
 | Score | Definition | Meaning |
 |---|---|---|
-| STANCE | (hawkish − dovish sentences) / all sentences, in [−1, 1] | Is the Fed leaning towards tightening? |
+| STANCE | (hawkish − dovish) / (hawkish + dovish + neutral) sentences, in [−1, 1]; irrelevant sentences are not counted | Is the Fed leaning towards tightening? |
 | ΔSTANCE | STANCE − STANCE of the previous document of the same type | Has the Fed changed its tone? |
-| SENT | mean over sentences of P(positive) − P(negative), pre-trained FinBERT | Does the Fed describe the economy as good or bad? |
+| SENT | mean over sentences of P(positive) − P(negative) | Does the Fed describe the economy as good or bad? |
 
-- Stored in a new table `doc_scores`, with the model name.
-- Run: `python -m nlp.score`
-- Check: STANCE is high in 2022 (rapid hikes) and low in 2020 (cuts to near zero).
+- Stored in the table `doc_scores`. Only new or changed documents are scored again.
+- Run: `python -m nlp.score`, then `python -m nlp.score --show statement_20220615` to read the
+  label of every sentence.
+- Check: STANCE is higher in 2022 (rapid hikes) than in 2020 (cuts to near zero).
+- Understand: why may all documents be scored once, before the backtest?
+
+#### Day 2 (Sat 2 Jan): from scores to portfolio
 
 **Step 5. Weekly features** · `nlp/news_features.py`
 - Assign each document to a week by release time (16:00 ET cut-off, existing `assign_week`).
@@ -180,7 +169,7 @@ The commands below are the planned interface; each one exists once its step is c
   5,000 resamples).
 - No improvement is also a valid result and is reported as such.
 
-**Cut first if time runs out:** FinBERT fine-tuning (use TF-IDF), then SENT, then the bootstrap.
+**Cut first if time runs out:** SENT, then the bootstrap.
 **Not in this sprint:** FNSPID and sector news, topic labels, press conferences, uncertainty
 index, placebo, sensitivity analysis. They are presented as future work.
 
@@ -198,8 +187,8 @@ index, placebo, sensitivity analysis. They are presented as future work.
 | Dates | Work |
 |---|---|
 | 30 Oct – 17 Nov | C0–C4: done |
-| Fri 1 Jan | Steps 1–3: documents, sentences, stance classifier |
-| Sat 2 Jan | Steps 4–7: scores, features, news views, evaluation |
+| Fri 1 Jan | Steps 1–3: documents, sentences, scores |
+| Sat 2 Jan | Steps 5–7: features, news views, evaluation |
 | 3 – 7 Jan | Slides and rehearsal |
 | 8 Jan | Final presentation |
 | 9 – 15 Jan | Final report; C9 only if time allows |
@@ -210,24 +199,23 @@ index, placebo, sensitivity analysis. They are presented as future work.
 |---|---|---|
 | MySQL database | SQLite (single file, Python standard library) | The simulator is read-mostly and single-user; no server to run or deploy. |
 | FOMC text and FNSPID financial news | FOMC statements and minutes only | Time. Conclusions are about Fed communication, not news in general. |
-| Own topic labels; multi-task FinBERT (topic, sentiment, stance) | Public stance labels (Shah et al., 2023); FinBERT fine-tuned for stance only, pre-trained FinBERT for sentiment | No time for annotation. |
+| Own topic labels; multi-task FinBERT (topic, sentiment, stance) | Pre-trained models only: Fed stance model (Shah et al., 2025) and FinBERT for sentiment | No time for annotation or training. |
 | Topic, sector and uncertainty indices | STANCE, ΔSTANCE, SENT | Follows from using FOMC text only. |
 
 ## Open decisions
 
 - [ ] Is the web simulator (C9) required for the course?
-- [ ] Where to fine-tune FinBERT if it is too slow on the local machine: Colab or Kaggle.
 - [ ] Ridge `alpha` (fixed at 1.0) and the turnover penalty are not tuned yet; use 2013–2017 only.
 
 ## Known limitations
 
 - **The test period has been seen.** The November run covered 2013–2023, so 2018–2023 is not an
   untouched holdout for the technical strategies. This must be stated in the report.
-- **Text model and time.** The stance classifier is trained on sentences up to 2012, so scores
-  from 2013 on use no later labels. Scores before 2013 are partly in-sample; they are used only
-  to train the Ridge.
+- **Text model and time.** The stance model was trained on Fed minutes from 1996–2024, which
+  includes the backtest years. It learned how to read a sentence, not how prices moved, so the
+  effect is probably small, but it is look-ahead and was not measured.
 - **Domain shift.** Pre-trained FinBERT learned sentiment from financial news and reports, not
-  from Fed documents.
+  from Fed documents. The stance model learned from minutes only, not from statements.
 - **Few events.** There are about 16 documents a year, so the news signal changes slowly and
   the evidence is limited.
 - **Independent view errors.** The block-diagonal Ω assumes news and technical view errors
